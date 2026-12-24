@@ -1,0 +1,15 @@
+services:
+  jellyfin-tivo:
+    image: python:2.7
+    container_name: jellyfin-tivo
+    # The TiVo finds the app by mDNS, which needs the host's own network.
+    network_mode: host
+    volumes:
+      - .:/app:ro
+    working_dir: /app
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    command: python -u start.py -p 80 jellyfin
+    # start.py says goodbye to the TiVo properly when interrupted.
+    stop_signal: SIGINT
+    restart: unless-stopped

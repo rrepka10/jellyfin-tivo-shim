@@ -1,0 +1,4 @@
+# Your settings, including the API key
+jellyfin.ini
+
+*.pyc

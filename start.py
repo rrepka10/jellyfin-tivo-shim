@@ -3,6 +3,12 @@
 # HME Server for Python, v0.20
 # Copyright 2012 William McBrine
 #
+# Changed in December 2026 for jellyfin-tivo-shim:
+# - An app can answer requests itself, by defining serve().
+# - Files are only served from inside the app's own folder. Before, '..' in
+#   an address could reach any file next to start.py.
+# - .ini files are never served.
+#
 # This program is free software; you can redistribute it and/or
 # modify it under the terms of the GNU Lesser General Public
 # License as published by the Free Software Foundation; either
@@ -127,7 +133,8 @@ class Handler(BaseHTTPServer.BaseHTTPRequestHandler):
 
     MIMEFALLBACK = 'application/octet-stream'
 
-    BADEXTS = ('.py', '.pyc', '.pyo')  # Don't send back the code
+    BADEXTS = ('.py', '.pyc', '.pyo', '.ini')  # Don't send back the code
+                                               # or the settings
 
     XML_HEADER = """<?xml version="1.0" encoding="UTF-8"?><TiVoContainer>
         <Details><ContentType>x-container/tivo-server</ContentType>
@@ -220,6 +227,12 @@ class Handler(BaseHTTPServer.BaseHTTPRequestHandler):
         else:
             base = path.split('/')[1]
             if base in apps:
+                # An app can answer requests under its own name by
+                # defining serve(handler, path, body). It returns False
+                # to fall back to serving a file.
+                serve = getattr(__import__(base), 'serve', None)
+                if serve and serve(self, path, body):
+                    return
                 basepath = self.server.basepath
             else:
                 basepath = self.server.datapath
@@ -227,7 +240,12 @@ class Handler(BaseHTTPServer.BaseHTTPRequestHandler):
                 self.send_error(403)
                 return
             path = norm(os.path.join(basepath, urllib.unquote(path)[1:]))
-            if not path.startswith(basepath) or os.path.isdir(path):
+            # Keep '..' in a URL from reaching outside the app's own folder.
+            allowed = basepath
+            if base in apps:
+                allowed = os.path.join(basepath, base)
+            if (not path.startswith(os.path.join(norm(allowed), '')) or
+                os.path.isdir(path)):
                 self.send_error(403)
                 return
             ext = os.path.splitext(path)[1].lower()

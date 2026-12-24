@@ -1,0 +1,13 @@
+# Copy this to jellyfin.ini and fill it in. All four settings are needed.
+[jellyfin]
+url = https://jellyfin.example.com
+
+# Made in Jellyfin's Dashboard, under API Keys. It gives full control of the
+# server, so keep this file private.
+key = your-api-key
+
+# Whose Continue watching, Next up and watched marks to use
+user = alice
+
+# Which movie and TV libraries to show, separated by commas
+libraries = Movies, Shows

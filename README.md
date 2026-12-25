@@ -21,7 +21,7 @@ It's a working prototype. It has been tested on one TiVo, a Roamio OTA with soft
 
 - **A TiVo that still runs HME apps.** HME is TiVo's old app system. The newer TiVo Experience 4 software is reported to have dropped it, so don't upgrade if your TiVo offers that.
 - **A Jellyfin server** that's allowed to convert video, and fast enough to do it live.
-- **A Linux computer** on the same network as the TiVo, with Docker. It needs TCP port 80 free, which some NAS boxes use for their own settings page.
+- **An Ubuntu computer** on the same network as the TiVo, version 22.04 or newer. It needs TCP port 80 free, which a web server may already be using.
 
 ## Set it up
 
@@ -48,15 +48,37 @@ chmod 600 jellyfin.ini
 
 **3. Open the firewall**, if the computer has one. The TiVo needs to reach TCP port 80 and UDP port 5353.
 
-**4. Start it.**
+**4. Install it.**
 
 ```bash
-docker compose up -d
+sudo bash install.sh
 ```
+
+This sets up a service called `jellyfin-tivo`, which starts with the computer. Most Ubuntu versions no longer include Python 2.7, so the installer builds a private copy, which takes a few minutes the first time. Your settings are copied to `/etc/jellyfin-tivo/jellyfin.ini`, and that's the copy the service uses from then on.
 
 **5. Open Jellyfin on the TiVo.** It should appear with the other apps. If it doesn't, choose "Add an App" and enter the computer's IP address.
 
-After changing `jellyfin.ini` or updating the code, run `docker compose restart`. To see what it's doing, run `docker compose logs -f`.
+## Looking after it
+
+| To | Run |
+|---|---|
+| Change the settings | `sudo nano /etc/jellyfin-tivo/jellyfin.ini`, then `sudo systemctl restart jellyfin-tivo` |
+| See what it's doing | `journalctl -u jellyfin-tivo -f` |
+| Update | `git pull`, then `sudo bash install.sh` |
+| Remove it | `sudo bash install.sh --uninstall`, which keeps your settings |
+
+| Where | What's there |
+|---|---|
+| `/opt/jellyfin-tivo` | The app, and Python 2.7 if it was built |
+| `/etc/jellyfin-tivo/jellyfin.ini` | Your settings |
+| `/etc/systemd/system/jellyfin-tivo.service` | The service |
+
+**Coming from the Docker version?** Remove the old container before installing, because both use port 80:
+
+```bash
+docker stop jellyfin-tivo
+docker rm jellyfin-tivo
+```
 
 ## Using the remote
 
@@ -101,15 +123,15 @@ Skips add up while you keep pressing, then jump after a short pause. PLAY or SEL
 
 ## Security
 
-- **The API key gives full control of your Jellyfin server.** It stays in `jellyfin.ini` and is never sent to the TiVo.
-- **Keep this on your home network.** There's no sign-in, so anyone who can reach port 80 can open the app. It also runs on Python 2.7, which no longer gets security fixes.
+- **The API key gives full control of your Jellyfin server.** It stays in `jellyfin.ini`, which only root and the service can read, and is never sent to the TiVo. Your first copy, in the folder you installed from, can be deleted.
+- **Keep this on your home network.** There's no sign-in, so anyone who can reach port 80 can open the app. It also runs on Python 2.7, which no longer gets security fixes. The service runs as its own user, without root, and can't change files on the computer.
 
 ## If something goes wrong
 
 | Problem | Try |
 |---|---|
-| The app isn't listed, or won't open | Check the firewall, then run `docker compose restart` and look again. Or use "Add an App" with the IP address. |
-| "Can't reach Jellyfin" | Check `url`, `key` and `user` in `jellyfin.ini`. The log has the details. |
+| The app isn't listed, or won't open | Check the firewall, then run `sudo systemctl restart jellyfin-tivo` and look again. Or use "Add an App" with the IP address. |
+| "Can't reach Jellyfin" | Check `url`, `key` and `user` in `/etc/jellyfin-tivo/jellyfin.ini`. The log has the details. |
 | A library is missing | Check its name in `libraries`, and that the user may see it. Only movie and TV libraries work. |
 | "Jellyfin can't play this one" | Check that the user is allowed to convert video in Jellyfin. |
 | Video stalls | The server may be converting too slowly. While something is playing, Jellyfin's dashboard shows how the conversion is going. |

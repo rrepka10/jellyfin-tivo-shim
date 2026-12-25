@@ -1,0 +1,36 @@
+[Unit]
+Description=Jellyfin for TiVo
+Documentation=https://github.com/repkam09/jellyfin-tivo-shim
+Wants=network-online.target
+After=network-online.target
+# Keep trying, however long the network takes to come up.
+StartLimitIntervalSec=0
+
+[Service]
+User=jellyfin-tivo
+WorkingDirectory=/opt/jellyfin-tivo/app
+ExecStart=/opt/jellyfin-tivo/python2.7 -B -u start.py -p 80 jellyfin
+# start.py says goodbye to the TiVo properly when interrupted.
+KillSignal=SIGINT
+TimeoutStopSec=15
+Restart=always
+RestartSec=5
+
+# Port 80 without being root
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+# Python 2.7 gets no security fixes, so the service can reach very little.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

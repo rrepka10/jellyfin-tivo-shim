@@ -142,7 +142,9 @@ Skips add up while you keep pressing, then jump after a short pause. PLAY or SEL
 
 ## Credits and licences
 
-This is built on [HME for Python](https://github.com/wmcbrine/hmeforpython) by William McBrine.
+This is based on [jellyfin-tivo-shim](https://github.com/repkam09/jellyfin-tivo-shim) by Mark Repka, which runs in Docker. This version installs directly on Ubuntu instead.
+
+Both are built on [HME for Python](https://github.com/wmcbrine/hmeforpython) by William McBrine.
 
 - `hme.py`, `start.py` and `zeroconf.py` come from that project, under the LGPL 2.1 or later ([LICENSE.LGPL-2.1](LICENSE.LGPL-2.1)). `start.py` has been changed, and the changes are listed at the top of the file.
 - Everything else is under the MIT licence ([LICENSE](LICENSE)).

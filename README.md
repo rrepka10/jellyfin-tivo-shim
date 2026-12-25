@@ -28,7 +28,7 @@ It's a working prototype. It has been tested on one TiVo, a Roamio OTA with soft
 **1. Get the code.**
 
 ```bash
-git clone https://github.com/repkam09/jellyfin-tivo-shim.git
+git clone https://github.com/rrepka10/jellyfin-tivo-shim.git
 cd jellyfin-tivo-shim
 ```
 

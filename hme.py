@@ -1,6 +1,12 @@
 # HME for Python, v0.20
 # Copyright 2012 William McBrine
 #
+# Changed in December 2026 for jellyfin-tivo-shim:
+# - Ported to Python 3.
+# - Removing a view also lets go of the views inside it, so that their text
+#   and images are removed at once. Python 3 would otherwise do that at some
+#   random later moment, perhaps halfway through sending something else.
+#
 # This library is free software; you can redistribute it and/or
 # modify it under the terms of the GNU Lesser General Public
 # License as published by the Free Software Foundation; either
@@ -290,7 +296,7 @@ _EVT_RESOLUTION_INFO = 8
 
 # Characters for codes returned by QWERTY input
 
-_QWERTY_MAP = string.uppercase + "-=[]\;',./` "
+_QWERTY_MAP = string.ascii_uppercase + "-=[]\\;',./` "
 
 def qwerty_map(rawcode):
     """ Take the rawcode from a type 1 (KEY_UNKNOWN) direct text key
@@ -315,7 +321,7 @@ class _EventData:
         self.index = 0
 
     def next(self):
-        c = ord(self.data[self.index])
+        c = self.data[self.index]
         self.index += 1
         return c
 
@@ -358,14 +364,14 @@ class _EventData:
         return value
 
     def unpack_vdata(self):
-        """ HME variable-length data to str """
+        """ HME variable-length data to bytes """
         length = self.unpack_vuint()
         result = self.data[self.index:self.index + length]
         self.index += length
         return result
 
     def unpack_string(self):
-        """ HME string to unicode """
+        """ HME string to str """
         return self.unpack_vdata().decode('utf-8')
 
     def unpack_dict(self):
@@ -406,7 +412,7 @@ class _EventData:
 
 def _get_chunked(stream):
     """ Read HME-style chunked event data from the input stream. """
-    data = ''
+    data = b''
     while True:
         # Get the next chunk length
         try:
@@ -426,31 +432,31 @@ def _get_chunked(stream):
 
 def _pack_bool(value):
     """ bool to HME boolean """
-    return chr(value)
+    return bytes([value])
 
 def _pack_vint(value):
     """ int to HME variable-length integer """
     value = int(value)
-    result = ''
+    result = b''
     is_neg = value < 0
     if is_neg:
         value = -value
     while value > 0x3f:
-        result += chr(value & 0x7f)
+        result += bytes([value & 0x7f])
         value >>= 7
     if is_neg:
         value |= 0x40
-    result += chr(value | 0x80)
+    result += bytes([value | 0x80])
     return result
 
 def _pack_vuint(value):
     """ int to HME variable-length unsigned integer """
     value = int(value)
-    result = ''
+    result = b''
     while value > 0x7f:
-        result += chr(value & 0x7f)
+        result += bytes([value & 0x7f])
         value >>= 7
-    result += chr(value | 0x80)
+    result += bytes([value | 0x80])
     return result
 
 def _pack_float(value):
@@ -458,38 +464,34 @@ def _pack_float(value):
     return struct.pack('!f', float(value))
 
 def _pack_vdata(value):
-    """ str to HME variable-length data """
+    """ bytes to HME variable-length data """
     return _pack_vuint(len(value)) + value
 
 def _pack_string(value):
-    """ unicode to HME string """
-    if type(value) is unicode:
-        value = value.encode('utf-8')
-    elif type(value) is not str:
-        value = str(value)
+    """ str to HME string """
+    if type(value) is not bytes:
+        value = str(value).encode('utf-8', 'replace')
     return _pack_vdata(value)
 
 def _pack_dict(value):
     """ dict (of lists) to HME dict """
-    result = ''
+    result = b''
     if type(value) != dict:
-        raise TypeError, 'must be a dict'
+        raise TypeError('must be a dict')
     # The keys must be sorted, or the TiVo ignores the transition.
-    keys = value.keys()
-    keys.sort()
-    for key in keys:
+    for key in sorted(value):
         result += _pack_string(key)
         items = value[key]
         if type(items) != list:
             items = [items]
         for item in items:
             if type(item) == dict:
-                result += chr(2)
+                result += bytes([2])
                 result += _pack_dict(item)
             else:
-                result += chr(1)
+                result += bytes([1])
                 result += _pack_string(item)
-        result += chr(0)
+        result += bytes([0])
     result += _pack_string('')
     return result
 
@@ -507,7 +509,7 @@ def _pack(format, *values):
             'd': _pack_dict,
             'r': _pack_raw}
 
-    return ''.join(func[i](value) for i, value in zip(format, values))
+    return b''.join(func[i](value) for i, value in zip(format, values))
 
 def _put_chunked(stream, data):
     """ Write HME-style chunked data to the output stream. """
@@ -524,7 +526,7 @@ def _put_chunked(stream, data):
         index += blocksize
         size -= blocksize
     try:
-        stream.write('\0\0')
+        stream.write(b'\0\0')
     except:
         pass
 
@@ -729,7 +731,7 @@ class Image(Resource):
     def __init__(self, app, name=None, f=None, data=None):
         self.name = name
         if name is None and f is None and data is None:
-            raise Exception, 'No image specified for Image resource'
+            raise Exception('No image specified for Image resource')
         if name and name in app.images:
             Resource.__init__(self, app, app.images[name].id)
         else:
@@ -1027,6 +1029,14 @@ class View(_HMEObject):
         self.put(_CMD_VIEW_REMOVE, 'i', animation.id)
         if self.parent:
             self.parent.children.remove(self)
+        self.release()
+
+    def release(self):
+        """ Let go of everything inside the view. """
+        for child in self.children:
+            child.release()
+        self.children = []
+        self.resource = None
 
     def set_text(self, message, font=None, color=None, colornum=None, flags=0):
         """ Set the view's associated resource to the given message
@@ -1115,8 +1125,8 @@ class Application(Resource):
         self.active = False
 
         # The HME handshake
-        self.wfile.write('SBTV\0\0%c%c' % (chr(HME_MAJOR_VERSION),
-                                           chr(HME_MINOR_VERSION)))
+        self.wfile.write(b'SBTV\0\0' + bytes([HME_MAJOR_VERSION,
+                                             HME_MINOR_VERSION]))
         self.wfile.flush()
         self.answer = self.rfile.read(8)
         # self.answer[-2:] contains the reciever's supported HME 
@@ -1130,7 +1140,7 @@ class Application(Resource):
             start.py calls this after initializing the app object.
 
         """
-        if not self.answer.startswith('SBTV'):
+        if not self.answer.startswith(b'SBTV'):
             return
 
         self.active = True
@@ -1197,7 +1207,7 @@ class Application(Resource):
         elif evnum == _EVT_DEVICE_INFO:
             info = {}
             count = ev.unpack('i')[0]
-            for i in xrange(count):
+            for i in range(count):
                 key, value = ev.unpack('ss')
                 info[key] = value
             handle = getattr(self.focus, 'handle_device_info',
@@ -1207,7 +1217,7 @@ class Application(Resource):
         elif evnum == _EVT_APP_INFO:
             info = {}
             count = ev.unpack('i')[0]
-            for i in xrange(count):
+            for i in range(count):
                 key, value = ev.unpack('ss')
                 info[key] = value
             if 'error.code' in info:
@@ -1231,7 +1241,7 @@ class Application(Resource):
         elif evnum == _EVT_RSRC_INFO:
             info = {}
             status, count = ev.unpack('ii')
-            for i in xrange(count):
+            for i in range(count):
                 key, value = ev.unpack('ss')
                 info[key] = value
             handle = getattr(self.focus, 'handle_resource_info',
@@ -1252,10 +1262,10 @@ class Application(Resource):
                 extras, count) = ev.unpack('ffffii')
             extras -= 3
             font.glyphs = {}
-            for i in xrange(count):
+            for i in range(count):
                 id, advance, bounding = ev.unpack('iff')
                 ev.index += 4 * extras
-                font.glyphs[unichr(id)] = (advance, bounding)
+                font.glyphs[chr(id)] = (advance, bounding)
             handle = getattr(self.focus, 'handle_font_info',
                              self.handle_font_info)
             handle(font)
@@ -1277,7 +1287,7 @@ class Application(Resource):
             self.current_resolution = unpack_res(ev, field_count)
             res_count = ev.unpack('i')[0]
             self.resolutions = [unpack_res(ev, field_count)
-                                for i in xrange(res_count)]
+                                for i in range(res_count)]
             handle = getattr(self.focus, 'handle_resolution',
                              self.handle_resolution)
             self.set_resolution(handle())
@@ -1354,7 +1364,7 @@ class Application(Resource):
             id = names[id]
         Sound(self, id=id).play()
 
-    def transition(self, direction, params, url='', memento=''):
+    def transition(self, direction, params, url='', memento=b''):
         """ Switch to another HME app.
             direction is TRANSITION_FORWARD or TRANSITION_BACK. params
             is a dict of lists -- see pack_dict(). url is the address of
@@ -1366,7 +1376,7 @@ class Application(Resource):
 
         """
         if len(memento) > 10240:
-            raise Exception, 'memento too large'
+            raise Exception('memento too large')
         self.put(_CMD_RECEIVER_TRANSITION, 'sidv',
                  url, direction, params, memento)
 

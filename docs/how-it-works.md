@@ -53,7 +53,7 @@ Because it works in whole blocks, a strip of up to 15 pixels at one edge can loo
 
 ## Speed
 
-Measured on a laptop with an Intel i5-1135G7, using one core. A video needs about 1 MB/s.
+Measured with the original Python 2.7 version on a laptop with an Intel i5-1135G7, using one core. A video needs about 1 MB/s. In a side-by-side test on another computer, the Python 3 version ran at about the same speed, and faster with bars at the sides.
 
 | Repacking | Speed |
 |---|---|
@@ -61,7 +61,7 @@ Measured on a laptop with an Intel i5-1135G7, using one core. A video needs abou
 | Bars above and below | 60 MB/s |
 | Bars at the sides | 20 MB/s |
 
-The app uses about 22 MB of memory.
+The app uses about 25 MB of memory.
 
 ## Useful to know
 

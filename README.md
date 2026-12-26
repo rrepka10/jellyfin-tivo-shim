@@ -54,7 +54,7 @@ chmod 600 jellyfin.ini
 sudo bash install.sh
 ```
 
-This sets up a service called `jellyfin-tivo`, which starts with the computer. Most Ubuntu versions no longer include Python 2.7, so the installer builds a private copy, which takes a few minutes the first time. Your settings are copied to `/etc/jellyfin-tivo/jellyfin.ini`, and that's the copy the service uses from then on.
+This sets up a service called `jellyfin-tivo`, which starts with the computer. It runs on the Python 3 that comes with Ubuntu. Your settings are copied to `/etc/jellyfin-tivo/jellyfin.ini`, and that's the copy the service uses from then on.
 
 **5. Open Jellyfin on the TiVo.** It should appear with the other apps. If it doesn't, choose "Add an App" and enter the computer's IP address.
 
@@ -69,7 +69,7 @@ This sets up a service called `jellyfin-tivo`, which starts with the computer. M
 
 | Where | What's there |
 |---|---|
-| `/opt/jellyfin-tivo` | The app, and Python 2.7 if it was built |
+| `/opt/jellyfin-tivo` | The app |
 | `/etc/jellyfin-tivo/jellyfin.ini` | Your settings |
 | `/etc/systemd/system/jellyfin-tivo.service` | The service |
 
@@ -124,7 +124,7 @@ Skips add up while you keep pressing, then jump after a short pause. PLAY or SEL
 ## Security
 
 - **The API key gives full control of your Jellyfin server.** It stays in `jellyfin.ini`, which only root and the service can read, and is never sent to the TiVo. Your first copy, in the folder you installed from, can be deleted.
-- **Keep this on your home network.** There's no sign-in, so anyone who can reach port 80 can open the app. It also runs on Python 2.7, which no longer gets security fixes. The service runs as its own user, without root, and can't change files on the computer.
+- **Keep this on your home network.** There's no sign-in, so anyone who can reach port 80 can open the app. The service runs as its own user, without root, and can't change files on the computer.
 
 ## If something goes wrong
 
@@ -142,11 +142,11 @@ Skips add up while you keep pressing, then jump after a short pause. PLAY or SEL
 
 ## Credits and licences
 
-This is based on [jellyfin-tivo-shim](https://github.com/repkam09/jellyfin-tivo-shim) by Mark Repka, which runs in Docker. This version installs directly on Ubuntu instead.
+This is based on [jellyfin-tivo-shim](https://github.com/repkam09/jellyfin-tivo-shim) by Mark Repka, which runs in Docker on Python 2.7. This version installs directly on Ubuntu instead, and runs on Python 3.
 
 Both are built on [HME for Python](https://github.com/wmcbrine/hmeforpython) by William McBrine.
 
-- `hme.py`, `start.py` and `zeroconf.py` come from that project, under the LGPL 2.1 or later ([LICENSE.LGPL-2.1](LICENSE.LGPL-2.1)). `start.py` has been changed, and the changes are listed at the top of the file.
+- `hme.py`, `start.py` and `zeroconf.py` come from that project, under the LGPL 2.1 or later ([LICENSE.LGPL-2.1](LICENSE.LGPL-2.1)). All three have been changed, and the changes are listed at the top of each file.
 - Everything else is under the MIT licence ([LICENSE](LICENSE)).
 
 This project isn't connected with TiVo or Jellyfin.

@@ -1,9 +1,10 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 
 # HME Server for Python, v0.20
 # Copyright 2012 William McBrine
 #
 # Changed in December 2026 for jellyfin-tivo-shim:
+# - Ported to Python 3.
 # - An app can answer requests itself, by defining serve().
 # - Files are only served from inside the app's own folder. Before, '..' in
 #   an address could reach any file next to start.py.
@@ -93,12 +94,12 @@ import os
 import socket
 import sys
 import time
-import urllib
 import uuid
-import SocketServer
-import BaseHTTPServer
-from ConfigParser import SafeConfigParser
+from configparser import ConfigParser
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import ThreadingMixIn
 from threading import Timer
+from urllib.parse import unquote
 
 # Version of the protocol implemented
 from hme import HME_MAJOR_VERSION, HME_MINOR_VERSION
@@ -111,15 +112,18 @@ PLATFORM = 'HMEPython'
 def norm(path): 
     return os.path.normcase(os.path.abspath(os.path.normpath(path)))
 
-class Server(SocketServer.ThreadingMixIn, BaseHTTPServer.HTTPServer):
+class Server(ThreadingMixIn, HTTPServer):
+    # Don't let an open app hold up saying goodbye to the TiVo.
+    block_on_close = False
+
     def __init__(self, addr, handler, basepath, datapath, apps, config):
         self.basepath = basepath
         self.datapath = datapath
         self.apps = apps
         self.config = config
-        BaseHTTPServer.HTTPServer.__init__(self, addr, handler)
+        HTTPServer.__init__(self, addr, handler)
 
-class Handler(BaseHTTPServer.BaseHTTPRequestHandler):
+class Handler(BaseHTTPRequestHandler):
     server_version = '%s/%s' % (PLATFORM, __version__)
 
     BUFSIZE = 0x10000
@@ -165,8 +169,8 @@ class Handler(BaseHTTPServer.BaseHTTPRequestHandler):
     def __init__(self, request, client_address, server):
         """ Set up a 64K output buffer before initializing. """
         self.wbufsize = 0x10000
-        BaseHTTPServer.BaseHTTPRequestHandler.__init__(self, request,
-            client_address, server)
+        BaseHTTPRequestHandler.__init__(self, request, client_address,
+                                        server)
 
     def address_string(self):
         """ Override address_string() with a version that skips the 
@@ -196,7 +200,7 @@ class Handler(BaseHTTPServer.BaseHTTPRequestHandler):
 
         if name == 'robots.txt':
             self._ok('text/plain')
-            self.wfile.write('User-agent: *\nDisallow: /\n')
+            self.wfile.write(b'User-agent: *\nDisallow: /\n')
 
         elif name == 'TiVoConnect':
             if 'DoGenres=1' in self.path:
@@ -206,10 +210,10 @@ class Handler(BaseHTTPServer.BaseHTTPRequestHandler):
 
             self._ok('text/xml')
 
-            self.wfile.write(self.XML_HEADER % (len(apps), len(apps)))
+            xml = self.XML_HEADER % (len(apps), len(apps))
             for name in sorted(apps):
-                self.wfile.write(template % apps[name])
-            self.wfile.write(self.XML_CLOSER)
+                xml += template % apps[name]
+            self.wfile.write((xml + self.XML_CLOSER).encode('utf-8'))
 
         elif name in apps:
             app = __import__(name)
@@ -239,7 +243,7 @@ class Handler(BaseHTTPServer.BaseHTTPRequestHandler):
             if not basepath:
                 self.send_error(403)
                 return
-            path = norm(os.path.join(basepath, urllib.unquote(path)[1:]))
+            path = norm(os.path.join(basepath, unquote(path)[1:]))
             # Keep '..' in a URL from reaching outside the app's own folder.
             allowed = basepath
             if base in apps:
@@ -270,8 +274,8 @@ class Handler(BaseHTTPServer.BaseHTTPRequestHandler):
                         break
                     self.wfile.write(block)
                 self.wfile.close()
-            except socket.error, msg:
-                self.log_error('socket.error %s - %s', *msg)
+            except socket.error as msg:
+                self.log_error('socket.error %s', msg)
             page.close()
 
     def do_HEAD(self):
@@ -299,13 +303,13 @@ class ZCBroadcast:
         self.rz = zeroconf.Zeroconf()
         old_titles = self.find_hme()
         for name in sorted(apps):
-            print 'Registering:', name
+            print('Registering:', name)
             desc = {'path': apps[name]['url'], 'version': HME_VERSION}
-            title = orgtitle = apps[name]['title'].replace(' ', u'\xa0')
+            title = orgtitle = apps[name]['title'].replace(' ', '\xa0')
             count = 1
             while title in old_titles:
                 count += 1
-                title = u'%s\xa0[%d]' % (orgtitle, count)
+                title = '%s\xa0[%d]' % (orgtitle, count)
 
             info = zeroconf.ServiceInfo(HME_ZC, '%s.%s' % (title, HME_ZC),
                                         host_ip, port, 0, 0, desc)
@@ -324,7 +328,7 @@ class ZCBroadcast:
         return titles
 
     def shutdown(self):
-        print 'Unregistering:', ' '.join(sorted(self.apps))
+        print('Unregistering:', ' '.join(sorted(self.apps)))
         for info in self.appinfo:
             self.rz.unregisterService(info)
         self.rz.close()
@@ -351,14 +355,14 @@ class Beacon:
     def send_beacon(self):
         for beacon_ip in self.ips:
             try:
-                packet = self.beacon_text
+                packet = self.beacon_text.encode('utf-8')
                 while packet:
                     result = self.UDPSock.sendto(packet, (beacon_ip, 2190))
                     if result < 0:
                         break
                     packet = packet[result:]
-            except socket.error, e:
-                print e
+            except socket.error as e:
+                print(e)
 
     def start(self):
         self.send_beacon()
@@ -381,9 +385,12 @@ if __name__ == '__main__':
     applist = []
     opts = []
 
-    print 'HME Server for Python', __version__
+    # Never fail over a letter that the log can't show.
+    sys.stdout.reconfigure(errors='backslashreplace')
 
-    config = SafeConfigParser()
+    print('HME Server for Python', __version__)
+
+    config = ConfigParser()
     config.read('config.ini')
     if config.has_section('hmeserver'):
         for opt, value in config.items('hmeserver'):
@@ -407,8 +414,8 @@ if __name__ == '__main__':
                                       ['address=', 'port=', 'basepath=',
                                        'datapath=', 'beaconip=',
                                        'nozeroconf', 'version', 'help'])
-    except getopt.GetoptError, msg:
-        print msg
+    except getopt.GetoptError as msg:
+        print(msg)
 
     for opt, value in opts:
         if opt in ('-a', '--address'):
@@ -426,7 +433,7 @@ if __name__ == '__main__':
         elif opt in ('-v', '--version'):
             sys.exit()
         elif opt in ('-h', '--help'):
-            print __doc__
+            print(__doc__)
             sys.exit()
 
     app_root = norm(app_root)
@@ -436,8 +443,8 @@ if __name__ == '__main__':
     try:
         assert(have_zc)
         import zeroconf
-    except Exception, msg:
-        print 'Not using Zeroconf:', msg
+    except Exception as msg:
+        print('Not using Zeroconf:', msg)
         have_zc = False
 
     if not applist:
@@ -451,14 +458,14 @@ if __name__ == '__main__':
     for name in applist:
         try:
             app = __import__(name)
-        except (ValueError, ImportError), msg:
-            print 'Skipping:', name, '-', msg
+        except (ValueError, ImportError) as msg:
+            print('Skipping:', name, '-', msg)
         else:
             appname = getattr(app, 'CLASS_NAME', name.title())
             try:
                 appclass = getattr(app, appname)
             except AttributeError:
-                print 'Skipping:', name, '- No application class'
+                print('Skipping:', name, '- No application class')
             else:
                 apps[name] = {'title': getattr(app, 'TITLE', name.title()),
                               'id': uuid.uuid4(),
@@ -469,7 +476,7 @@ if __name__ == '__main__':
                 if config.has_section(name):
                     apps[name].update(dict(config.items(name)))
 
-    print time.asctime(), 'Server Starts'
+    print(time.asctime(), 'Server Starts')
     httpd = Server((host, port), Handler, app_root, data_root, apps, config)
     if have_zc:
         zc = ZCBroadcast((host, port), apps)
@@ -484,4 +491,4 @@ if __name__ == '__main__':
             zc.shutdown()
         if beacon_ips:
             bc.stop()
-    print time.asctime(), 'Server Stops'
+    print(time.asctime(), 'Server Stops')

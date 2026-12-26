@@ -10,72 +10,28 @@ NAME=jellyfin-tivo
 ROOT=/opt/$NAME
 SETTINGS=/etc/$NAME
 UNIT=/etc/systemd/system/$NAME.service
-PYTHON=$ROOT/python2.7   # a link, which the service runs
-
-PY_VERSION=2.7.18
-PY_URL=https://www.python.org/ftp/python/$PY_VERSION/Python-$PY_VERSION.tar.xz
-PY_SHA256=b62c0e7937551d0cc02b8fd5cb0f544f9405bafc9a54d3808ed4594812edef43
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-WORK=
 
 say() { echo "==> $*"; }
 die() { echo "install.sh: $*" >&2; exit 1; }
 
-# A Python built without its libraries still runs, so check the ones we need.
-python_ok() {
-    [ -x "$PYTHON" ] &&
-        "$PYTHON" -c 'import ctypes, hashlib, json, select, ssl, zlib' \
-            2>/dev/null
-}
-
-# With pipefail, 'command | grep -q' can fail even on a match, because grep
-# leaves before the command has finished writing. So grep the saved output.
-apt_has_python() {
-    grep -q 'Candidate: [0-9]' <<<"$(apt-cache policy python2.7)"
-}
-
-build_python() {
-    say "Building Python $PY_VERSION, which this Ubuntu doesn't package"
-    apt-get install -y build-essential ca-certificates curl libssl-dev \
-        xz-utils zlib1g-dev
-    WORK=$(mktemp -d)
-    curl -fL --retry 3 -o "$WORK/python.tar.xz" "$PY_URL"
-    echo "$PY_SHA256  $WORK/python.tar.xz" | sha256sum -c - ||
-        die "the Python download is damaged"
-    tar -xJf "$WORK/python.tar.xz" -C "$WORK"
-    rm -rf "$ROOT/python"
-    say "Compiling. This takes a few minutes. The log is /var/log/$NAME-build.log"
-    (
-        cd "$WORK/Python-$PY_VERSION"
-        # Newer compilers default to a C standard that this code predates.
-        ./configure --prefix="$ROOT/python" --with-ensurepip=no \
-            CC='gcc -std=gnu11'
-        make -j"$(nproc)"
-        make install
-    ) >"/var/log/$NAME-build.log" 2>&1 ||
-        die "Python didn't build. See /var/log/$NAME-build.log"
-    rm -rf "$ROOT/python/lib/python2.7/test"
-    ln -sfn "$ROOT/python/bin/python2.7" "$PYTHON"
-}
-
 install_python() {
-    python_ok && return
-    apt-get update
-    mkdir -p "$ROOT"
-    if apt_has_python; then
-        say "Installing Ubuntu's Python 2.7"
-        apt-get install -y python2.7 ca-certificates
-        ln -sfn /usr/bin/python2.7 "$PYTHON"
-    else
-        build_python
+    # Ubuntu nearly always has both of these already.
+    if ! command -v /usr/bin/python3 >/dev/null ||
+        [ ! -e /etc/ssl/certs/ca-certificates.crt ]; then
+        say "Installing Python 3"
+        apt-get update
+        apt-get install -y python3 ca-certificates
     fi
-    python_ok || die "Python 2.7 is missing modules the app needs"
+    /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' ||
+        die "this needs Python 3.10, which comes with Ubuntu 22.04 or newer"
 }
 
 install_app() {
     say "Installing the app in $ROOT"
-    rm -rf "$ROOT/app"
+    # This also clears out the Python 2.7 that earlier versions built here.
+    rm -rf "$ROOT" "/var/log/$NAME-build.log"
     mkdir -p "$ROOT/app/jellyfin"
     install -m 644 "$HERE"/{start,hme,zeroconf}.py "$HERE"/LICENSE* "$ROOT/app/"
     install -m 644 "$HERE"/jellyfin/*.py "$ROOT/app/jellyfin/"
@@ -139,16 +95,14 @@ firewall_hint() {
 
 uninstall() {
     systemctl disable --now "$NAME" 2>/dev/null || true
-    rm -f "$UNIT" "/var/log/$NAME-build.log"
+    rm -f "$UNIT"
     systemctl daemon-reload
-    rm -rf "$ROOT"
+    rm -rf "$ROOT" "/var/log/$NAME-build.log"
     if getent passwd "$NAME" >/dev/null; then
         userdel "$NAME"
     fi
     say "Removed. Your settings are still in $SETTINGS"
 }
-
-trap '[ -z "$WORK" ] || rm -rf "$WORK"' EXIT
 
 [ "$(id -u)" = 0 ] || die "run this with sudo"
 [ -d /run/systemd/system ] || die "this needs systemd"

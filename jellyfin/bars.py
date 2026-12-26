@@ -6,7 +6,6 @@ of another shape has to arrive inside a full-size one. MPEG-2 pictures are made
 of 16x16 pixel blocks, in rows called slices. This moves the slices to the
 middle of a larger picture, and writes black slices around them.
 """
-import binascii
 import struct
 
 WIDTH, HEIGHT = 1280, 720
@@ -34,15 +33,20 @@ def step(n):
 
 def to_bytes(bits):
     bits += '0' * (-len(bits) % 8)
-    return binascii.unhexlify('%0*x' % (len(bits) // 4, int(bits, 2)))
+    return int(bits, 2).to_bytes(len(bits) // 8, 'big')
+
+
+def nearest(value, unit):
+    """The nearest multiple of unit. round() would take halves either way."""
+    return int(value / unit + 0.5) * unit
 
 
 def shape(width, height, ratio=None):
     """The size to ask Jellyfin for: as large as fits, in whole blocks."""
-    ratio = ratio or float(width) / height
-    if ratio >= float(WIDTH) / HEIGHT:
-        return WIDTH, max(min(int(round(WIDTH / ratio / 16)) * 16, HEIGHT), 16)
-    return max(min(int(round(HEIGHT * ratio / 32)) * 32, WIDTH), 32), HEIGHT
+    ratio = ratio or width / height
+    if ratio >= WIDTH / HEIGHT:
+        return WIDTH, max(min(nearest(WIDTH / ratio, 16), HEIGHT), 16)
+    return max(min(nearest(HEIGHT * ratio, 32), WIDTH), 32), HEIGHT
 
 
 class Bars:
@@ -58,28 +62,28 @@ class Bars:
         if self.problem is None:
             try:
                 return self.add_bars(data)
-            except Unsupported, msg:
+            except Unsupported as msg:
                 self.problem = str(msg)
         return data
 
     def add_bars(self, data):
         marks = []
-        i = data.find('\0\0\1')
+        i = data.find(b'\0\0\1')
         while i >= 0 and i + 3 < len(data):
             marks.append(i)
-            i = data.find('\0\0\1', i + 3)
+            i = data.find(b'\0\0\1', i + 3)
         out = [data[:marks[0]]] if marks else [data]
         row = None
         for n, i in enumerate(marks):
             end = marks[n + 1] if n + 1 < len(marks) else len(data)
             part = data[i:end]
-            code = ord(part[3])
+            code = part[3]
             if code == 0xb3:
                 part = self.sequence(part)
             elif code == 0xb5:
                 part = self.extension(part)
             elif code == 0:
-                self.kind = ord(part[5]) >> 3 & 7
+                self.kind = part[5] >> 3 & 7
             elif 1 <= code <= 0xaf and self.padded():
                 if row is None:
                     for r in range(self.top):
@@ -95,7 +99,7 @@ class Bars:
             self.end_row(out, row)
             for r in range(self.top + self.rows, HEIGHT // 16):
                 out.append(self.bar(r, 0, WIDTH // 16))
-        return ''.join(out)
+        return b''.join(out)
 
     def padded(self):
         return self.left or self.right or self.top or self.bottom
@@ -106,7 +110,7 @@ class Bars:
                                 self.right))
 
     def sequence(self, part):
-        size = struct.unpack('>I', '\0' + part[4:7])[0]
+        size = struct.unpack('>I', b'\0' + part[4:7])[0]
         width, height = size >> 12, size & 0xfff
         if width > WIDTH or height > HEIGHT:
             raise Unsupported('%dx%d' % (width, height))
@@ -123,17 +127,17 @@ class Bars:
         return part[:4] + struct.pack('>I', WIDTH << 12 | HEIGHT)[1:] + part[7:]
 
     def extension(self, part):
-        kind = ord(part[4]) >> 4
+        kind = part[4] >> 4
         if not self.padded():
             return part
-        if kind == 1 and not ord(part[5]) & 8:
+        if kind == 1 and not part[5] & 8:
             raise Unsupported('interlaced')
         elif kind == 2:         # the size to show
-            at = 8 if ord(part[4]) & 1 else 5
+            at = 8 if part[4] & 1 else 5
             size = WIDTH << 18 | 1 << 17 | HEIGHT << 3
             return part[:at] + struct.pack('>I', size) + part[at + 4:]
         elif kind == 8:         # how this picture is coded
-            b2, b3 = ord(part[6]), ord(part[7])
+            b2, b3 = part[6], part[7]
             if b2 & 3 != 3 or b3 & 32:
                 raise Unsupported('fields')
             self.coding = (b2 >> 2 & 3, b3 >> 6 & 1, b3 >> 3 & 1)
@@ -141,7 +145,7 @@ class Bars:
 
     def move(self, part, code):
         """Move a slice down, and right."""
-        head = part[:3] + chr(code)
+        head = part[:3] + bytes([code])
         if not self.left:
             return head + part[4:]
         start = '{0:032b}'.format(struct.unpack('>I', part[4:8])[0])
@@ -154,17 +158,16 @@ class Bars:
             raise Unsupported('slice position')
         new = start[:6] + step(CODES[start[6:6 + size]] + self.left)
         length = (len(part) - 4) * 8 - 6 - size
-        rest = int(binascii.hexlify(part[4:]), 16) & (1 << length) - 1
+        rest = int.from_bytes(part[4:], 'big') & (1 << length) - 1
         spare = -(len(new) + length) % 8
         value = (int(new, 2) << length | rest) << spare
-        return head + binascii.unhexlify(
-            '%0*x' % ((len(new) + length + spare) // 4, value))
+        return head + value.to_bytes((len(new) + length + spare) // 8, 'big')
 
     def bar(self, row, column, count):
         key = self.kind, self.coding, column, count
         if key not in self.black:
             self.black[key] = to_bytes(self.black_slice(column, count))
-        return '\0\0\1' + chr(row + 1) + self.black[key]
+        return b'\0\0\1' + bytes([row + 1]) + self.black[key]
 
     def black_slice(self, column, count):
         precision, simple, table = self.coding

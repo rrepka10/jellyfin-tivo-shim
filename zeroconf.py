@@ -4,6 +4,11 @@
     This module provides a framework for the use of DNS Service Discovery
     using IP multicast.
 
+    Changed in December 2026 for jellyfin-tivo-shim:
+    - Ported to Python 3.
+    - The threads here no longer keep the program running once the rest of
+      it has ended.
+
     This library is free software; you can redistribute it and/or
     modify it under the terms of the GNU Lesser General Public
     License as published by the Free Software Foundation; either
@@ -26,6 +31,7 @@ __maintainer__ = 'William McBrine <wmcbrine@gmail.com>'
 __version__ = '0.14-wmcbrine'
 __license__ = 'LGPL'
 
+import errno
 import time
 import struct
 import socket
@@ -294,7 +300,7 @@ class DNSAddress(DNSRecord):
         try:
             return socket.inet_ntoa(self.address)
         except:
-            return self.address
+            return repr(self.address)
 
 class DNSHinfo(DNSRecord):
     """A DNS host information record"""
@@ -307,7 +313,7 @@ class DNSHinfo(DNSRecord):
     def write(self, out):
         """Used in constructing an outgoing packet"""
         out.writeString(self.cpu)
-        out.writeString(self.oso)
+        out.writeString(self.os)
 
     def __eq__(self, other):
         """Tests equality on cpu and os"""
@@ -316,7 +322,7 @@ class DNSHinfo(DNSRecord):
 
     def __repr__(self):
         """String representation"""
-        return self.cpu + " " + self.os
+        return "%r %r" % (self.cpu, self.os)
 
 class DNSPointer(DNSRecord):
     """A DNS pointer record"""
@@ -355,9 +361,9 @@ class DNSText(DNSRecord):
     def __repr__(self):
         """String representation"""
         if len(self.text) > 10:
-            return self.toString(self.text[:7] + "...")
+            return self.toString("%r..." % self.text[:7])
         else:
-            return self.toString(self.text)
+            return self.toString(repr(self.text))
 
 class DNSService(DNSRecord):
     """A DNS service record"""
@@ -392,7 +398,7 @@ class DNSIncoming(object):
     """Object representation of an incoming DNS packet"""
 
     def __init__(self, data):
-        """Constructor from string holding bytes of packet"""
+        """Constructor from the bytes of a packet"""
         self.offset = 0
         self.data = data
         self.questions = []
@@ -419,7 +425,7 @@ class DNSIncoming(object):
 
     def readQuestions(self):
         """Reads questions section of packet"""
-        for i in xrange(self.numQuestions):
+        for i in range(self.numQuestions):
             name = self.readName()
             type, clazz = self.unpack('!HH')
 
@@ -432,7 +438,7 @@ class DNSIncoming(object):
 
     def readCharacterString(self):
         """Reads a character string from the packet"""
-        length = ord(self.data[self.offset])
+        length = self.data[self.offset]
         self.offset += 1
         return self.readString(length)
 
@@ -450,7 +456,7 @@ class DNSIncoming(object):
         """Reads the answers, authorities and additionals section of the
         packet"""
         n = self.numAnswers + self.numAuthorities + self.numAdditionals
-        for i in xrange(n):
+        for i in range(n):
             domain = self.readName()
             type, clazz, ttl, length = self.unpack('!HHiH')
 
@@ -489,7 +495,7 @@ class DNSIncoming(object):
 
     def readUTF(self, offset, length):
         """Reads a UTF-8 string of a given length from the packet"""
-        return unicode(self.data[offset:offset+length], 'utf-8', 'replace')
+        return self.data[offset:offset+length].decode('utf-8', 'replace')
 
     def readName(self):
         """Reads a domain name from the packet"""
@@ -499,7 +505,7 @@ class DNSIncoming(object):
         first = off
 
         while True:
-            length = ord(self.data[off])
+            length = self.data[off]
             off += 1
             if length == 0:
                 break
@@ -510,12 +516,12 @@ class DNSIncoming(object):
             elif t == 0xC0:
                 if next < 0:
                     next = off + 1
-                off = ((length & 0x3F) << 8) | ord(self.data[off])
+                off = ((length & 0x3F) << 8) | self.data[off]
                 if off >= first:
-                    raise "Bad domain name (circular) at " + str(off)
+                    raise ValueError("Bad domain name (circular) at %d" % off)
                 first = off
             else:
-                raise "Bad domain name at " + str(off)
+                raise ValueError("Bad domain name at %d" % off)
 
         if next >= 0:
             self.offset = next
@@ -571,7 +577,7 @@ class DNSOutgoing(object):
 
     def writeByte(self, value):
         """Writes a single byte to the packet"""
-        self.pack('!c', chr(value))
+        self.pack('!B', value)
 
     def insertShort(self, index, value):
         """Inserts an unsigned short in a certain position in the packet"""
@@ -651,11 +657,11 @@ class DNSOutgoing(object):
         record.write(self)
         self.size -= 2
 
-        length = len(''.join(self.data[index:]))
+        length = len(b''.join(self.data[index:]))
         self.insertShort(index, length) # Here is the short we adjusted for
 
     def packet(self):
-        """Returns a string containing the packet's bytes
+        """Returns the packet's bytes
 
         No further parts should be added to the packet once this
         is done."""
@@ -679,7 +685,7 @@ class DNSOutgoing(object):
                 self.insertShort(0, 0)
             else:
                 self.insertShort(0, self.id)
-        return ''.join(self.data)
+        return b''.join(self.data)
 
 
 class DNSCache(object):
@@ -728,11 +734,8 @@ class DNSCache(object):
 
     def entries(self):
         """Returns a list of all entries"""
-        def add(x, y): return x + y
-        try:
-            return reduce(add, self.cache.values())
-        except:
-            return []
+        return [entry for list_ in list(self.cache.values())
+                for entry in list_]
 
 
 class Engine(threading.Thread):
@@ -749,6 +752,7 @@ class Engine(threading.Thread):
 
     def __init__(self, zc):
         threading.Thread.__init__(self)
+        self.daemon = True
         self.zc = zc
         self.readers = {} # maps socket to reader
         self.timeout = 5
@@ -779,7 +783,7 @@ class Engine(threading.Thread):
     def getReaders(self):
         result = []
         self.condition.acquire()
-        result = self.readers.keys()
+        result = list(self.readers)
         self.condition.release()
         return result
     
@@ -815,14 +819,14 @@ class Listener(object):
     def handle_read(self):
         try:
             data, (addr, port) = self.zc.socket.recvfrom(_MAX_MSG_ABSOLUTE)
-        except socket.error, e:
+        except socket.error as e:
             # If the socket was closed by another thread -- which happens
             # regularly on shutdown -- an EBADF exception is thrown here.
             # Ignore it.
-            if e[0] == socket.EBADF:
+            if e.errno == errno.EBADF:
                 return
             else:
-                raise e
+                raise
         self.data = data
         msg = DNSIncoming(data)
         if msg.isQuery():
@@ -846,6 +850,7 @@ class Reaper(threading.Thread):
 
     def __init__(self, zc):
         threading.Thread.__init__(self)
+        self.daemon = True
         self.zc = zc
         self.start()
 
@@ -871,6 +876,7 @@ class ServiceBrowser(threading.Thread):
     def __init__(self, zc, type, listener):
         """Creates a browser for a specific type"""
         threading.Thread.__init__(self)
+        self.daemon = True
         self.zc = zc
         self.type = type
         self.listener = listener
@@ -928,7 +934,7 @@ class ServiceBrowser(threading.Thread):
             if self.nextTime <= now:
                 out = DNSOutgoing(_FLAGS_QR_QUERY)
                 out.addQuestion(DNSQuestion(self.type, _TYPE_PTR, _CLASS_IN))
-                for record in self.services.values():
+                for record in list(self.services.values()):
                     if not record.isExpired(now):
                         out.addAnswerAtTime(record, now)
                 self.zc.send(out)
@@ -977,24 +983,24 @@ class ServiceInfo(object):
         """Sets properties and text of this info from a dictionary"""
         if isinstance(properties, dict):
             self.properties = properties
-            list = []
-            result = ''
+            result = b''
             for key in properties:
                 value = properties[key]
                 if value is None:
-                    suffix = ''.encode('utf-8')
+                    suffix = b''
+                elif isinstance(value, bytes):
+                    suffix = value
                 elif isinstance(value, str):
                     suffix = value.encode('utf-8')
                 elif isinstance(value, int):
                     if value:
-                        suffix = 'true'
+                        suffix = b'true'
                     else:
-                        suffix = 'false'
+                        suffix = b'false'
                 else:
-                    suffix = ''.encode('utf-8')
-                list.append('='.join((key, suffix)))
-            for item in list:
-                result = ''.join((result, chr(len(item)), item))
+                    suffix = b''
+                item = key.encode('utf-8') + b'=' + suffix
+                result += bytes([len(item)]) + item
             self.text = result
         else:
             self.text = properties
@@ -1008,9 +1014,10 @@ class ServiceInfo(object):
             index = 0
             strs = []
             while index < end:
-                length = ord(text[index])
+                length = text[index]
                 index += 1
-                strs.append(text[index:index+length])
+                strs.append(text[index:index+length].decode('utf-8',
+                                                            'replace'))
                 index += length
 
             for s in strs:
@@ -1152,9 +1159,9 @@ class ServiceInfo(object):
             result += "None"
         else:
             if len(self.text) < 20:
-                result += self.text
+                result += repr(self.text)
             else:
-                result += self.text[:17] + "..."
+                result += "%r..." % self.text[:17]
         result += "]"
         return result
 
@@ -1234,7 +1241,7 @@ class Zeroconf(object):
     def notifyAll(self):
         """Notifies all waiting threads"""
         self.condition.acquire()
-        self.condition.notifyAll()
+        self.condition.notify_all()
         self.condition.release()
 
     def getServiceInfo(self, type, name, timeout=3000):
@@ -1339,7 +1346,7 @@ class Zeroconf(object):
                     now = currentTimeMillis()
                     continue
                 out = DNSOutgoing(_FLAGS_QR_RESPONSE | _FLAGS_AA)
-                for info in self.services.values():
+                for info in list(self.services.values()):
                     out.addAnswerAtTime(DNSPointer(info.type, _TYPE_PTR,
                         _CLASS_IN, 0, info.name), 0)
                     out.addAnswerAtTime(DNSService(info.name, _TYPE_SRV,
@@ -1446,13 +1453,13 @@ class Zeroconf(object):
         for question in msg.questions:
             if question.type == _TYPE_PTR:
                 if question.name == "_services._dns-sd._udp.local.":
-                    for stype in self.servicetypes.keys():
+                    for stype in list(self.servicetypes):
                         if out is None:
                             out = DNSOutgoing(_FLAGS_QR_RESPONSE | _FLAGS_AA)
                         out.addAnswer(msg,
                             DNSPointer("_services._dns-sd._udp.local.",
                                        _TYPE_PTR, _CLASS_IN, _DNS_TTL, stype))
-                for service in self.services.values():
+                for service in list(self.services.values()):
                     if question.name == service.type:
                         if out is None:
                             out = DNSOutgoing(_FLAGS_QR_RESPONSE | _FLAGS_AA)
@@ -1466,7 +1473,7 @@ class Zeroconf(object):
 
                     # Answer A record queries for any service addresses we know
                     if question.type in (_TYPE_A, _TYPE_ANY):
-                        for service in self.services.values():
+                        for service in list(self.services.values()):
                             if service.server == question.name.lower():
                                 out.addAnswer(msg, DNSAddress(question.name,
                                     _TYPE_A, _CLASS_IN | _CLASS_UNIQUE,
@@ -1527,26 +1534,27 @@ class Zeroconf(object):
 # query (for Zoe), and service unregistration.
 
 if __name__ == '__main__':
-    print "Multicast DNS Service Discovery for Python, version", __version__
+    print("Multicast DNS Service Discovery for Python, version",
+          __version__)
     r = Zeroconf()
-    print "1. Testing registration of a service..."
+    print("1. Testing registration of a service...")
     desc = {'version':'0.10','a':'test value', 'b':'another value'}
     info = ServiceInfo("_http._tcp.local.",
                        "My Service Name._http._tcp.local.",
                        socket.inet_aton("127.0.0.1"), 1234, 0, 0, desc)
-    print "   Registering service..."
+    print("   Registering service...")
     r.registerService(info)
-    print "   Registration done."
-    print "2. Testing query of service information..."
-    print "   Getting ZOE service:",
-    print str(r.getServiceInfo("_http._tcp.local.", "ZOE._http._tcp.local."))
-    print "   Query done."
-    print "3. Testing query of own service..."
-    print "   Getting self:",
-    print str(r.getServiceInfo("_http._tcp.local.",
+    print("   Registration done.")
+    print("2. Testing query of service information...")
+    print("   Getting ZOE service:", end=" ")
+    print(r.getServiceInfo("_http._tcp.local.", "ZOE._http._tcp.local."))
+    print("   Query done.")
+    print("3. Testing query of own service...")
+    print("   Getting self:", end=" ")
+    print(r.getServiceInfo("_http._tcp.local.",
                                "My Service Name._http._tcp.local."))
-    print "   Query done."
-    print "4. Testing unregister of service information..."
+    print("   Query done.")
+    print("4. Testing unregister of service information...")
     r.unregisterService(info)
-    print "   Unregister done."
+    print("   Unregister done.")
     r.close()

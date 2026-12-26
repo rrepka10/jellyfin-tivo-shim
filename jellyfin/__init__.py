@@ -1,4 +1,4 @@
-"""Jellyfin client for TiVo HME (runs under HME for Python, Python 2.7).
+"""Jellyfin client for TiVo HME (runs under HME for Python, Python 3).
 
 Settings come from jellyfin.ini, next to start.py:
 
@@ -11,24 +11,22 @@ Settings come from jellyfin.ini, next to start.py:
 Jellyfin converts every video to MPEG-2, the only format this TiVo has played
 properly. The TiVo fetches it through this server, which adds the API key.
 """
-import cStringIO
-import httplib
+import http.client
+import io
 import json
 import os
 import re
 import socket
-import sys
 import threading
 import time
-import urllib
-import urllib2
-import urlparse
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
-from ConfigParser import SafeConfigParser
+from configparser import ConfigParser
 
 import hme
-import bars
-import remux
+from . import bars, remux
 
 TITLE = 'Jellyfin'
 CLASS_NAME = 'Jellyfin'
@@ -72,7 +70,7 @@ PROFILE = {
          'pgssub', 'dvdsub', 'dvbsub')],
 }
 
-NET_ERRORS = (urllib2.URLError, httplib.HTTPException, socket.error,
+NET_ERRORS = (urllib.error.URLError, http.client.HTTPException, socket.error,
               ValueError, KeyError, IndexError)
 
 # Streams the TiVo may fetch: random token -> (Jellyfin path, query). Nothing
@@ -81,16 +79,15 @@ STREAMS = {}
 
 
 def log(text):
-    print time.strftime('%H:%M:%S'), 'JELLYFIN', text.encode('utf-8')
-    sys.stdout.flush()
+    print(time.strftime('%H:%M:%S'), 'JELLYFIN', text, flush=True)
 
 
 def clock(seconds):
     seconds = int(seconds)
-    hours, minutes = seconds / 3600, seconds / 60 % 60
+    hours, minutes = seconds // 3600, seconds // 60 % 60
     if hours:
-        return u'%d:%02d:%02d' % (hours, minutes, seconds % 60)
-    return u'%d:%02d' % (minutes, seconds % 60)
+        return '%d:%02d:%02d' % (hours, minutes, seconds % 60)
+    return '%d:%02d' % (minutes, seconds % 60)
 
 
 #--- Jellyfin -----------------------------------------------------------
@@ -113,8 +110,9 @@ def picture_size(source):
 class Server:
     def __init__(self):
         here = os.path.dirname(os.path.abspath(__file__))
-        config = SafeConfigParser()
-        config.read(os.path.join(os.path.dirname(here), 'jellyfin.ini'))
+        config = ConfigParser(strict=False, inline_comment_prefixes=(';',))
+        config.read(os.path.join(os.path.dirname(here), 'jellyfin.ini'),
+                    encoding='utf-8-sig')
         self.url = config.get('jellyfin', 'url').rstrip('/')
         self.key = config.get('jellyfin', 'key')
         self.libraries = [name.strip().lower() for name in
@@ -124,7 +122,7 @@ class Server:
         # watching. Put the name where it shows the device instead.
         self.auth = ('MediaBrowser Client="TiVo", Device="TiVo (%s)", '
                      'DeviceId="%s", Version="1.0", Token="%s"' % (
-                         re.sub(r'[^\w .-]', '', name),
+                         re.sub(r'[^\w .-]', '', name, flags=re.ASCII),
                          uuid.uuid5(uuid.NAMESPACE_URL,
                                     'tivo-hme/%s' % uuid.getnode()).hex,
                          self.key))
@@ -134,14 +132,13 @@ class Server:
     def open(self, path, query=None, method='GET', body=None, timeout=20):
         url = self.url + path
         if query:
-            url += '?' + urllib.urlencode(query)
-        request = urllib2.Request(url)
+            url += '?' + urllib.parse.urlencode(query)
+        request = urllib.request.Request(url, method=method)
         request.add_header('Authorization', self.auth)
         if body is not None:
-            request.add_data(json.dumps(body))
+            request.data = json.dumps(body).encode('utf-8')
             request.add_header('Content-Type', 'application/json')
-        request.get_method = lambda: method
-        return urllib2.urlopen(request, timeout=timeout)
+        return urllib.request.urlopen(request, timeout=timeout)
 
     def get(self, path, **query):
         return json.loads(self.open(path, query).read())
@@ -165,8 +162,8 @@ class Server:
 
     def resumable(self):
         found = self.across_views('/UserItems/Resume', mediaTypes='Video')
-        found.sort(key=lambda item: item['UserData'].get('LastPlayedDate', ''),
-                   reverse=True)
+        found.sort(key=lambda item: item['UserData'].get('LastPlayedDate')
+                   or '', reverse=True)
         return found
 
     def next_up(self):
@@ -184,7 +181,7 @@ class Server:
             kind = (view['CollectionType'] == 'movies' and 'Movie') or 'Series'
             found += self.items('/Items', parentId=view['Id'],
                                 recursive='true', includeItemTypes=kind,
-                                searchTerm=text.encode('utf-8'), limit=60)
+                                searchTerm=text, limit=60)
         # Jellyfin sorted each library. Put the best of all of them first.
         found.sort(key=lambda item: closeness(item['Name'], text))
         return found
@@ -214,9 +211,9 @@ class Server:
                      'EnableDirectPlay': False,
                      'EnableDirectStream': False}).read())
         source = info['MediaSources'][0]
-        address = urlparse.urlsplit(source['TranscodingUrl'])
-        query = dict((name, value.encode('utf-8')) for name, value in
-                     urlparse.parse_qsl(address.query)
+        address = urllib.parse.urlsplit(source['TranscodingUrl'])
+        query = dict((name, value) for name, value in
+                     urllib.parse.parse_qsl(address.query)
                      if name.lower() not in ('apikey', 'api_key',
                                              'maxframerate', 'maxwidth',
                                              'maxheight'))
@@ -239,14 +236,14 @@ class Server:
 
     def save(self, item, position):
         """Remember in Jellyfin how far through a video we are."""
-        length = item.get('RunTimeTicks', 0) / TICKS
+        length = item.get('RunTimeTicks', 0) // TICKS
         if length and position >= length * WATCHED:
             self.open('/UserPlayedItems/' + item['Id'],
                       {'userId': self.user}, 'POST').close()
-            log(u'marked as watched: ' + item['Name'])
+            log('marked as watched: ' + item['Name'])
         elif position >= MIN_RESUME:
             self.save_position(item, position)
-            log(u'saved %s for %s' % (clock(position), item['Name']))
+            log('saved %s for %s' % (clock(position), item['Name']))
 
     def save_position(self, item, position):
         self.open('/UserItems/%s/UserData' % item['Id'],
@@ -277,8 +274,8 @@ class Reporter(threading.Thread):
     def attempt(self, action, *args):
         try:
             action(*args)
-        except NET_ERRORS, msg:
-            log(u'report failed: %r' % (msg,))
+        except NET_ERRORS as msg:
+            log('report failed: %r' % (msg,))
 
     def run(self):
         event = ''
@@ -292,7 +289,7 @@ class Reporter(threading.Thread):
                 position = self.app.position()
                 self.attempt(server().report, event, self.item, self.job,
                              position, paused)
-                length = self.item.get('RunTimeTicks', 0) / TICKS
+                length = self.item.get('RunTimeTicks', 0) // TICKS
                 if since and time.time() - saved >= SAVE_EVERY:
                     saved = time.time()
                     if position >= MIN_RESUME and not (
@@ -336,8 +333,8 @@ def serve(handler, path, body):
     try:
         # Jellyfin may have to extract subtitles first, which can be slow.
         source = server().open(address, query, timeout=60)
-    except NET_ERRORS, msg:
-        log(u'Jellyfin refused the stream: %r' % (msg,))
+    except NET_ERRORS as msg:
+        log('Jellyfin refused the stream: %r' % (msg,))
         handler.send_error(502)
         return True
     total = 0
@@ -354,13 +351,17 @@ def serve(handler, path, body):
             total += len(packed)
             if not block:
                 break
-        log(u'stream finished, %d MB' % (total >> 20))
+        log('stream finished, %d MB' % (total >> 20))
         if remuxer.bars.problem:
-            log(u'no black bars: ' + remuxer.bars.problem)
-    except (socket.error, httplib.HTTPException), msg:
-        log(u'stream closed after %d MB: %s' % (total >> 20, msg))
+            log('no black bars: ' + remuxer.bars.problem)
+    except (socket.error, http.client.HTTPException) as msg:
+        log('stream closed after %d MB: %s' % (total >> 20, msg))
         # Give the handler nothing left to send down a dead connection.
-        handler.wfile = cStringIO.StringIO()
+        try:
+            handler.wfile.close()
+        except OSError:
+            pass
+        handler.wfile = io.BytesIO()
     source.close()
     return True
 
@@ -378,7 +379,7 @@ class Row:
 
 
 class Menu:
-    def __init__(self, title, rows, text=u''):
+    def __init__(self, title, rows, text=''):
         self.title = title
         self.rows = rows
         self.text = text
@@ -387,27 +388,27 @@ class Menu:
 
 class Search(Menu):
     """A menu of results, with letters to pick beside it."""
-    KEYS = list(u'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789') + [u'Space', u'Delete']
+    KEYS = list('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789') + ['Space', 'Delete']
     COLUMNS = 6
     # The number keys type like a phone's: press again for the next letter.
-    PHONE = {hme.KEY_NUM0: u' 0', hme.KEY_NUM1: u'1', hme.KEY_NUM2: u'ABC2',
-             hme.KEY_NUM3: u'DEF3', hme.KEY_NUM4: u'GHI4',
-             hme.KEY_NUM5: u'JKL5', hme.KEY_NUM6: u'MNO6',
-             hme.KEY_NUM7: u'PQRS7', hme.KEY_NUM8: u'TUV8',
-             hme.KEY_NUM9: u'WXYZ9'}
+    PHONE = {hme.KEY_NUM0: ' 0', hme.KEY_NUM1: '1', hme.KEY_NUM2: 'ABC2',
+             hme.KEY_NUM3: 'DEF3', hme.KEY_NUM4: 'GHI4',
+             hme.KEY_NUM5: 'JKL5', hme.KEY_NUM6: 'MNO6',
+             hme.KEY_NUM7: 'PQRS7', hme.KEY_NUM8: 'TUV8',
+             hme.KEY_NUM9: 'WXYZ9'}
     SAME_KEY = 1.2      # seconds in which a second press changes the letter
 
     def __init__(self):
-        Menu.__init__(self, u'Search', [])
-        self.query = u''
-        self.found = u''        # what the results are for
+        Menu.__init__(self, 'Search', [])
+        self.query = ''
+        self.found = ''        # what the results are for
         self.typing = True      # or else choosing a result
         self.key = 0
         self.last = (None, 0)
 
     def add(self, letter):
         # No leading or double spaces
-        if letter != u' ' or self.query[-1:].strip():
+        if letter != ' ' or self.query[-1:].strip():
             self.query += letter
         self.last = (None, 0)
 
@@ -434,7 +435,7 @@ class Search(Menu):
     def step(self, keynum):
         """Move among the letters. Returns False when going off the left."""
         row, column = divmod(self.key, self.COLUMNS)
-        rows = (len(self.KEYS) + self.COLUMNS - 1) / self.COLUMNS
+        rows = (len(self.KEYS) + self.COLUMNS - 1) // self.COLUMNS
         wide = row == rows - 1      # Space and Delete take three columns each
         if keynum == hme.KEY_LEFT:
             if column == 0:
@@ -447,7 +448,7 @@ class Search(Menu):
             if wide:
                 column *= 3
             if row == rows - 1:
-                column /= 3
+                column //= 3
         self.key = row * self.COLUMNS + column
         return True
 
@@ -467,19 +468,19 @@ def name_of(item, full=False):
     if item['Type'] == 'Episode':
         number = item.get('IndexNumber')
         if full:
-            where = u''
+            where = ''
             if number is not None and item.get('ParentIndexNumber') is not None:
-                where = u'S%d E%d ' % (item['ParentIndexNumber'], number)
-            return u'%s: %s%s' % (item.get('SeriesName', ''), where, name)
+                where = 'S%d E%d ' % (item['ParentIndexNumber'], number)
+            return '%s: %s%s' % (item.get('SeriesName', ''), where, name)
         if number is not None:
-            return u'%d. %s' % (number, name)
+            return '%d. %s' % (number, name)
     elif item['Type'] == 'Movie' and item.get('ProductionYear'):
-        return u'%s (%d)' % (name, item['ProductionYear'])
+        return '%s (%d)' % (name, item['ProductionYear'])
     return name
 
 
 def position_of(item):
-    return item.get('UserData', {}).get('PlaybackPositionTicks', 0) / TICKS
+    return item.get('UserData', {}).get('PlaybackPositionTicks', 0) // TICKS
 
 
 class Jellyfin(hme.Application):
@@ -501,8 +502,8 @@ class Jellyfin(hme.Application):
         # However this ends, stop the conversion and save the position.
         try:
             hme.Application.mainloop(self)
-        except socket.error, msg:
-            log(u'lost the TiVo: %s' % msg)
+        except socket.error as msg:
+            log('lost the TiVo: %s' % msg)
         finally:
             self.cleanup()
 
@@ -548,7 +549,7 @@ class Jellyfin(hme.Application):
         self.lit = None
 
     def write(self, view, text, font=None, color=WHITE, flags=0):
-        view.set_text(text or u' ', font=font or self.font, colornum=color,
+        view.set_text(text or ' ', font=font or self.font, colornum=color,
                       flags=flags | hme.RSRC_HALIGN_LEFT)
 
     def say(self, text):
@@ -562,32 +563,32 @@ class Jellyfin(hme.Application):
         if searching:
             self.draw_letters(menu)
         self.write(self.title, menu.title, self.big)
-        top = menu.selected / ROWS * ROWS
+        top = menu.selected // ROWS * ROWS
         page = menu.rows[top:top + ROWS]
         for i, line in enumerate(self.lines):
             if i < len(page):
                 chosen = top + i == menu.selected and not (
                     searching and menu.typing)
-                self.write(line, (chosen and u'> ' or u'   ') + page[i].label,
+                self.write(line, (chosen and '> ' or '   ') + page[i].label,
                            color=(chosen and YELLOW) or page[i].color)
             else:
-                self.write(line, u'')
+                self.write(line, '')
         self.write(self.text, menu.text, self.small,
                    flags=hme.RSRC_TEXT_WRAP | hme.RSRC_VALIGN_TOP)
         if searching:
             self.say(self.search_status(menu))
         elif len(menu.rows) > ROWS:
-            self.say(u'%d of %d.  CHAN UP/DOWN moves a page.' %
+            self.say('%d of %d.  CHAN UP/DOWN moves a page.' %
                      (menu.selected + 1, len(menu.rows)))
         else:
-            self.say((not menu.rows and u'Nothing here.') or u'')
+            self.say((not menu.rows and 'Nothing here.') or '')
         # Load the poster once the highlight has stopped moving.
         self.ticket += 1
         self.send_key(hme.KEY_TIVO, self.ticket,
                       animtime=(searching and 0.6) or 0.3)
 
     def draw_letters(self, menu):
-        menu.title = u'Search: ' + menu.query + ((menu.typing and u'_') or u'')
+        menu.title = 'Search: ' + menu.query + ((menu.typing and '_') or '')
         lit = -1
         if menu.typing:
             lit = menu.key
@@ -601,16 +602,16 @@ class Jellyfin(hme.Application):
 
     def search_status(self, menu):
         if not menu.query.strip():
-            return (u'Pick letters, or type with the number keys.  '
-                    u'LEFT goes back.')
+            return ('Pick letters, or type with the number keys.  '
+                    'LEFT goes back.')
         if menu.query.strip() != menu.found:
-            return u'Searching...'
+            return 'Searching...'
         if not menu.rows:
-            return u'Nothing found.'
+            return 'Nothing found.'
         if menu.typing:
-            return u'%d found.  Press PLAY to choose one.' % (
+            return '%d found.  Press PLAY to choose one.' % (
                 len(menu.rows))
-        return u'%d of %d.  RIGHT goes back to the letters.' % (
+        return '%d of %d.  RIGHT goes back to the letters.' % (
             menu.selected + 1, len(menu.rows))
 
     def find(self, menu):
@@ -620,14 +621,14 @@ class Jellyfin(hme.Application):
             return
         try:
             found = query and server().search(query) or []
-        except NET_ERRORS, msg:
-            log(u'error: %r' % (msg,))
-            self.say(u"Can't reach Jellyfin. Try again.")
+        except NET_ERRORS as msg:
+            log('error: %r' % (msg,))
+            self.say("Can't reach Jellyfin. Try again.")
             return
         menu.rows = self.rows(found)
         for row in menu.rows:
             if row.item['Type'] == 'Series':
-                row.label += u'  (show)'
+                row.label += '  (show)'
         menu.selected = 0
         menu.found = query
         self.draw()
@@ -637,8 +638,8 @@ class Jellyfin(hme.Application):
             menu.typing = True
             menu.phone(keynum)
         elif keynum == hme.KEY_UNKNOWN and rawcode:
-            letter = hme.qwerty_map(rawcode).decode('ascii')
-            if letter == u'?':
+            letter = hme.qwerty_map(rawcode)
+            if letter == '?':
                 return
             menu.typing = True
             menu.add(letter)
@@ -652,10 +653,10 @@ class Jellyfin(hme.Application):
                 return self.menu_key(keynum)
         elif keynum == hme.KEY_SELECT:
             key = Search.KEYS[menu.key]
-            if key == u'Delete':
+            if key == 'Delete':
                 menu.delete()
             else:
-                menu.add((key == u'Space' and u' ') or key)
+                menu.add((key == 'Space' and ' ') or key)
         elif keynum in (hme.KEY_LEFT, hme.KEY_RIGHT, hme.KEY_UP,
                         hme.KEY_DOWN):
             if not menu.step(keynum):
@@ -671,21 +672,21 @@ class Jellyfin(hme.Application):
     def draw_details(self):
         menu = self.menus[-1]
         if isinstance(menu, Search):
-            self.write(self.about, u'')
+            self.write(self.about, '')
             return self.find(menu)
         item = menu.rows and menu.rows[menu.selected].item
         self.poster.clear_resource()
         if not item:
-            self.write(self.about, u'')
+            self.write(self.about, '')
             return
         facts = []
         if item.get('RunTimeTicks'):
-            facts.append(clock(item['RunTimeTicks'] / TICKS))
+            facts.append(clock(item['RunTimeTicks'] // TICKS))
         if position_of(item):
-            facts.append(u'stopped at ' + clock(position_of(item)))
+            facts.append('stopped at ' + clock(position_of(item)))
         if item.get('UserData', {}).get('Played'):
-            facts.append(u'watched')
-        self.write(self.about, u', '.join(facts), self.small, GREY,
+            facts.append('watched')
+        self.write(self.about, ', '.join(facts), self.small, GREY,
                    hme.RSRC_TEXT_WRAP | hme.RSRC_VALIGN_TOP)
         for item_id in (item['Id'], item.get('SeriesId')):
             if item_id:
@@ -702,9 +703,9 @@ class Jellyfin(hme.Application):
         """Open the menu that make() returns, or say why it can't."""
         try:
             menu = make()
-        except NET_ERRORS, msg:
-            log(u'error: %r' % (msg,))
-            self.say(u"Can't reach Jellyfin. Try again.")
+        except NET_ERRORS as msg:
+            log('error: %r' % (msg,))
+            self.say("Can't reach Jellyfin. Try again.")
             return
         self.menus.append(menu)
         self.draw()
@@ -712,19 +713,19 @@ class Jellyfin(hme.Application):
     def home(self):
         def make():
             jf = server()
-            rows = [Row(u'Search', lambda: self.push(Search)),
-                    Row(u'Continue watching', lambda: self.push(lambda: Menu(
-                        u'Continue watching',
+            rows = [Row('Search', lambda: self.push(Search)),
+                    Row('Continue watching', lambda: self.push(lambda: Menu(
+                        'Continue watching',
                         self.rows(jf.resumable(), full=True)))),
-                    Row(u'Next up', lambda: self.push(lambda: Menu(
-                        u'Next up', self.rows(jf.next_up(), full=True))))]
+                    Row('Next up', lambda: self.push(lambda: Menu(
+                        'Next up', self.rows(jf.next_up(), full=True))))]
             for view in jf.views():
                 rows.append(Row(view['Name'], lambda view=view: self.push(
                     lambda: Menu(view['Name'], self.rows(jf.titles(view)))),
                     view))
-            return Menu(u'Jellyfin', rows)
-        self.write(self.title, u'Jellyfin', self.big)
-        self.say(u'Loading...')
+            return Menu('Jellyfin', rows)
+        self.write(self.title, 'Jellyfin', self.big)
+        self.say('Loading...')
         self.wfile.flush()
         self.push(make)
 
@@ -744,7 +745,7 @@ class Jellyfin(hme.Application):
             self.push(lambda: Menu(item['Name'], self.rows(jf.seasons(item))))
         elif item['Type'] == 'Season':
             self.push(lambda: Menu(
-                u'%s: %s' % (item.get('SeriesName', ''), item['Name']),
+                '%s: %s' % (item.get('SeriesName', ''), item['Name']),
                 self.rows(jf.episodes(item))))
         else:
             self.push(lambda: self.play_menu(item))
@@ -754,28 +755,28 @@ class Jellyfin(hme.Application):
         rows = []
         position = position_of(item)
         if position:
-            rows.append(Row(u'Resume at ' + clock(position),
+            rows.append(Row('Resume at ' + clock(position),
                             lambda: self.play(item, position), item))
-        rows.append(Row(u'Play from the beginning',
+        rows.append(Row('Play from the beginning',
                         lambda: self.play(item, 0), item))
         return Menu(name_of(item, full=True), rows,
-                    item.get('Overview') or u'')
+                    item.get('Overview') or '')
 
     # Playing
 
     def play(self, item, start):
-        self.say(u'Loading. This takes about 15 seconds...')
+        self.say('Loading. This takes about 15 seconds...')
         self.wfile.flush()
         if not self.start_stream(item, start):
-            self.say(u"Jellyfin can't play this one.")
+            self.say("Jellyfin can't play this one.")
 
     def start_stream(self, item, start):
         try:
             self.token, self.job = server().prepare(item, start)
-        except NET_ERRORS, msg:
-            log(u'error: %r' % (msg,))
+        except NET_ERRORS as msg:
+            log('error: %r' % (msg,))
             return False
-        log(u'playing %s from %s' % (name_of(item, True), clock(start)))
+        log('playing %s from %s' % (name_of(item, True), clock(start)))
         self.item = item
         self.target = None      # where a skip in progress is heading
         # Seconds played up to the last pause, and when playing resumed. One
@@ -798,8 +799,8 @@ class Jellyfin(hme.Application):
         self.target = max(self.target + seconds, 0)
         if self.item.get('RunTimeTicks'):
             self.target = min(self.target,
-                              max(self.item['RunTimeTicks'] / TICKS - 10, 0))
-        self.show_bar(True, u'Skip to ' + clock(self.target))
+                              max(self.item['RunTimeTicks'] // TICKS - 10, 0))
+        self.show_bar(True, 'Skip to ' + clock(self.target))
         self.ticket += 1
         self.send_key(hme.KEY_TIVO, self.ticket, animtime=1.5)
 
@@ -807,11 +808,11 @@ class Jellyfin(hme.Application):
         """A live stream can't be searched, so start another one from the
         new position."""
         target = self.target
-        self.show_bar(True, u'Loading ' + clock(target))
+        self.show_bar(True, 'Loading ' + clock(target))
         self.close_stream()
         self.end_session()
         if not self.start_stream(self.item, target):
-            self.back_to_menu(u"Jellyfin couldn't skip to there.")
+            self.back_to_menu("Jellyfin couldn't skip to there.")
 
     def position(self):
         """The TiVo reports no position for these streams, so keep time."""
@@ -838,8 +839,8 @@ class Jellyfin(hme.Application):
         for action in actions:
             try:
                 action()
-            except NET_ERRORS, msg:
-                log(u'error: %r' % (msg,))
+            except NET_ERRORS as msg:
+                log('error: %r' % (msg,))
 
     def close_stream(self):
         self.root.clear_resource()
@@ -847,7 +848,7 @@ class Jellyfin(hme.Application):
         self.stream = None
         self.wfile.flush()
 
-    def stop(self, message=u''):
+    def stop(self, message=''):
         self.close_stream()
         self.end_session()
         self.back_to_menu(message)
@@ -868,10 +869,10 @@ class Jellyfin(hme.Application):
         if show:
             text = text or clock(self.position())
             if self.item.get('RunTimeTicks'):
-                text += u' / ' + clock(self.item['RunTimeTicks'] / TICKS)
+                text += ' / ' + clock(self.item['RunTimeTicks'] // TICKS)
             self.bar = self.root.child(64, 590, 1152, 70, colornum=0x101820)
             self.write(self.bar.child(20, 10, 1112, 50),
-                       u'%s     %s' % (text, name_of(self.item, True)))
+                       '%s     %s' % (text, name_of(self.item, True)))
 
     def handle_resource_info(self, resource, status, info):
         if self.stream is None or resource != self.stream.id:
@@ -887,10 +888,10 @@ class Jellyfin(hme.Application):
         elif status in (hme.RSRC_STATUS_PAUSED, hme.RSRC_STATUS_EOB):
             self.set_playing(False)
         elif status == hme.RSRC_STATUS_ERROR:
-            log(u'TiVo error %s' % info)
-            self.stop(u"The TiVo couldn't play this.")
+            log('TiVo error %s' % info)
+            self.stop("The TiVo couldn't play this.")
         elif status in (hme.RSRC_STATUS_END, hme.RSRC_STATUS_CLOSED):
-            log(u'ended at %s' % clock(self.position()))
+            log('ended at %s' % clock(self.position()))
             self.stop()
 
     def cleanup(self):

@@ -9,7 +9,7 @@ StartLimitIntervalSec=0
 [Service]
 User=jellyfin-tivo
 WorkingDirectory=/opt/jellyfin-tivo/app
-ExecStart=/opt/jellyfin-tivo/python2.7 -B -u start.py -p 80 jellyfin
+ExecStart=/usr/bin/python3 -B -u start.py -p 80 jellyfin
 # start.py says goodbye to the TiVo properly when interrupted.
 KillSignal=SIGINT
 TimeoutStopSec=15
@@ -20,7 +20,7 @@ RestartSec=5
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 
-# Python 2.7 gets no security fixes, so the service can reach very little.
+# The service only needs the network, so it can reach very little else.
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true

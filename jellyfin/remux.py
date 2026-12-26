@@ -11,7 +11,7 @@ packs of other sizes in between, its picture tore and its sound was choppy.
 import collections
 import struct
 
-import bars
+from . import bars
 
 PACK = 2048             # bytes in each pack, as on a DVD
 MUX_RATE = 15000000     # bits per second; well above what the video needs
@@ -38,9 +38,9 @@ def ac3_frames(data):
     """Where each 48 kHz AC3 frame starts in a piece of sound."""
     starts = []
     i = 0
-    while data[i:i + 2] == '\x0b\x77' and i + 5 <= len(data):
+    while data[i:i + 2] == b'\x0b\x77' and i + 5 <= len(data):
         starts.append(i)
-        code = (ord(data[i + 4]) & 63) >> 1
+        code = (data[i + 4] & 63) >> 1
         if code >= len(AC3_KBPS):
             break
         i += AC3_KBPS[code] * 4
@@ -85,14 +85,14 @@ class Queue:
                 if not more:
                     break
         self.size -= got
-        return ''.join(chunks), starts
+        return b''.join(chunks), starts
 
 
 class Remuxer:
     """feed() takes transport stream bytes and returns program stream bytes.
     finish() returns whatever is left."""
     def __init__(self):
-        self.rest = ''
+        self.rest = b''
         self.pmt = self.video = self.audio = None
         self.parts = {}         # pid -> pieces of the unit being collected
         self.queues = {}        # pid -> Queue
@@ -105,8 +105,8 @@ class Remuxer:
         i = 0
         end = len(data) - 187
         while i < end:
-            if data[i] != 'G':
-                i = data.find('G', i + 1)
+            if data[i] != 0x47:
+                i = data.find(b'G', i + 1)
                 if i < 0:
                     i = len(data)
                 continue
@@ -119,7 +119,7 @@ class Remuxer:
         for pid in (self.video, self.audio):
             self.unit(pid)
         out = self.drain(True)
-        return out and out + '\0\0\1\xb9'
+        return out and out + b'\0\0\1\xb9'
 
     def packet(self, data, i):
         b1, b2, b3 = struct.unpack('BBB', data[i + 1:i + 4])
@@ -127,7 +127,7 @@ class Remuxer:
         start = b1 & 64
         body = i + 4
         if b3 & 32:
-            body += 1 + ord(data[body])
+            body += 1 + data[body]
         if not b3 & 16 or body >= i + 188:
             return
         if pid == self.video or pid == self.audio:
@@ -137,14 +137,14 @@ class Remuxer:
             if pid in self.parts:
                 self.parts[pid].append(data[body:i + 188])
         elif start and pid == 0 and self.pmt is None:
-            table = body + 1 + ord(data[body])
+            table = body + 1 + data[body]
             for j in range(table + 8, i + 184, 4):
                 number, where = struct.unpack('>HH', data[j:j + 4])
                 if number:
                     self.pmt = where & 0x1fff
                     break
         elif start and pid == self.pmt and self.video is None:
-            self.read_pmt(data[body + 1 + ord(data[body]):i + 188])
+            self.read_pmt(data[body + 1 + data[body]:i + 188])
 
     def read_pmt(self, table):
         size = struct.unpack('>H', table[1:3])[0] & 0xfff
@@ -162,14 +162,14 @@ class Remuxer:
 
     def unit(self, pid):
         """One whole picture, or one piece of sound, has arrived."""
-        data = ''.join(self.parts.pop(pid, ()))
-        if len(data) < 14 or data[:3] != '\0\0\1' or not ord(data[7]) & 128:
+        data = b''.join(self.parts.pop(pid, ()))
+        if len(data) < 14 or data[:3] != b'\0\0\1' or not data[7] & 128:
             return
         pts = dts = read_time(data, 9)
-        if ord(data[7]) & 64:
+        if data[7] & 64:
             dts = read_time(data, 14)
         size = struct.unpack('>H', data[4:6])[0]
-        data = data[9 + ord(data[8]):size and size + 6 or None]
+        data = data[9 + data[8]:size and size + 6 or None]
         queue = self.queues[pid]
         if pid == self.video:
             queue.add(dts - VIDEO_LEAD, pts, dts, self.bars.add(data))
@@ -194,7 +194,7 @@ class Remuxer:
             sound = not video.size or (
                 audio.size and audio.units[0][0] <= video.units[0][0])
             self.write(out, sound, sound and audio or video)
-        return ''.join(out)
+        return b''.join(out)
 
     def write(self, out, sound, queue):
         """Write one pack, filled from one stream."""
@@ -202,10 +202,10 @@ class Remuxer:
         if self.clock is None:
             self.clock = max(when, 0)
         self.clock = max(self.clock, when)
-        system = self.packs % 40 == 0 and SYSTEM or ''
+        system = self.packs % 40 == 0 and SYSTEM or b''
         room = PACK - 14 - len(system) - 9 - (sound and 4 or 0)
         # The time given is that of the first unit to start in this pack.
-        head = ''
+        head = b''
         flags = 0
         first = None
         left = len(queue.units[0][3]) - queue.position
@@ -223,25 +223,25 @@ class Remuxer:
             room -= len(head)
         chunk, starts = queue.take(room, first is not None, sound)
         spare = room - len(chunk)
-        padding = ''
+        padding = b''
         if spare > 200:
-            padding = ('\0\0\1\xbe' + struct.pack('>H', spare - 6) +
-                       '\xff' * (spare - 6))
+            padding = (b'\0\0\1\xbe' + struct.pack('>H', spare - 6) +
+                       b'\xff' * (spare - 6))
         else:
-            head += '\xff' * spare
+            head += b'\xff' * spare
         if sound:
             chunk = struct.pack('>BBH', 0x80, len(starts),
                                 starts and starts[0] + 1 or 0) + chunk
         out.append(self.pack_header())
         out.append(system)
-        out.append('\0\0\1' + (sound and '\xbd' or '\xe0') +
+        out.append(b'\0\0\1' + (sound and b'\xbd' or b'\xe0') +
                    struct.pack('>HBBB', 3 + len(head) + len(chunk),
                                0x80, flags, len(head)))
         out.append(head)
         out.append(chunk)
         out.append(padding)
         self.packs += 1
-        self.clock += PACK * 8 * 90000. / MUX_RATE
+        self.clock += PACK * 8 * 90000 / MUX_RATE
 
     def pack_header(self):
         ticks = int(self.clock * 300)
@@ -250,17 +250,17 @@ class Remuxer:
         bits = (1 << 46 | (base >> 30) << 43 | 1 << 42 |
                 (base >> 15 & 0x7fff) << 27 | 1 << 26 |
                 (base & 0x7fff) << 11 | 1 << 10 | extra << 1 | 1)
-        rate = (MUX_RATE / 400) << 2 | 3
-        return ('\0\0\1\xba' + struct.pack('>Q', bits)[2:] +
-                struct.pack('>I', rate)[1:] + '\xf8')
+        rate = (MUX_RATE // 400) << 2 | 3
+        return (b'\0\0\1\xba' + struct.pack('>Q', bits)[2:] +
+                struct.pack('>I', rate)[1:] + b'\xf8')
 
 
 def _system_header():
-    rate = MUX_RATE / 400
-    return ('\0\0\1\xbb' + struct.pack('>H', 12) +
+    rate = MUX_RATE // 400
+    return (b'\0\0\1\xbb' + struct.pack('>H', 12) +
             struct.pack('>I', 1 << 23 | rate << 1 | 1)[1:] +
-            '\x04\x21\xff' +
-            '\xe0' + struct.pack('>H', 0xe000 | 1865) +
-            '\xbd' + struct.pack('>H', 0xc000 | 32))
+            b'\x04\x21\xff' +
+            b'\xe0' + struct.pack('>H', 0xe000 | 1865) +
+            b'\xbd' + struct.pack('>H', 0xc000 | 32))
 
 SYSTEM = _system_header()

@@ -18,7 +18,7 @@ TiVo  <--- menus, video --->  this server  <--- lists, video --->  Jellyfin
 | `jellyfin/remux.py` | Repacks Jellyfin's stream so the sound arrives on time |
 | `jellyfin/bars.py` | Adds black bars |
 | `start.py`, `hme.py`, `zeroconf.py` | HME for Python: the web server, the TiVo protocol and the network announcement |
-| `install.sh`, `jellyfin-tivo.service` | Installs the app on Ubuntu, and runs it as a service |
+| `install.sh`, `jellyfin-tivo.service` | Installs the app on Ubuntu, Debian or Raspberry Pi OS, and runs it as a service |
 
 ## Video the TiVo will play
 

@@ -1,5 +1,6 @@
 #!/bin/bash
-# Installs Jellyfin for TiVo on Ubuntu as a systemd service.
+# Installs Jellyfin for TiVo as a systemd service, on Ubuntu, Debian or
+# Raspberry Pi OS.
 #
 #   sudo bash install.sh              install, or update after a git pull
 #   sudo bash install.sh --uninstall  remove everything but the settings
@@ -17,15 +18,16 @@ say() { echo "==> $*"; }
 die() { echo "install.sh: $*" >&2; exit 1; }
 
 install_python() {
-    # Ubuntu nearly always has both of these already.
-    if ! command -v /usr/bin/python3 >/dev/null ||
+    # Most systems have all of these already.
+    if [ ! -x /usr/bin/python3 ] || ! command -v ss >/dev/null ||
         [ ! -e /etc/ssl/certs/ca-certificates.crt ]; then
-        say "Installing Python 3"
+        say "Installing Python 3 and what it needs"
         apt-get update
-        apt-get install -y python3 ca-certificates
+        apt-get install -y python3 ca-certificates iproute2
     fi
     /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' ||
-        die "this needs Python 3.10, which comes with Ubuntu 22.04 or newer"
+        die "this needs Python 3.10, which comes with Ubuntu 22.04,
+    Debian 13, Raspberry Pi OS (trixie), and newer versions"
 }
 
 install_app() {
@@ -113,7 +115,9 @@ case "${1:-}" in
     *) die "unknown option: $1" ;;
 esac
 
-grep -Eq '^ID=ubuntu$' /etc/os-release || die "this is only for Ubuntu"
+# 32-bit Raspberry Pi OS calls itself raspbian. The 64-bit one says debian.
+grep -Eq '^ID="?(ubuntu|debian|raspbian)"?$' /etc/os-release ||
+    die "this is only for Ubuntu, Debian and Raspberry Pi OS"
 
 export DEBIAN_FRONTEND=noninteractive
 install_python

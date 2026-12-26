@@ -21,7 +21,7 @@ It's a working prototype. It has been tested on one TiVo, a Roamio OTA with soft
 
 - **A TiVo that still runs HME apps.** HME is TiVo's old app system. The newer TiVo Experience 4 software is reported to have dropped it, so don't upgrade if your TiVo offers that.
 - **A Jellyfin server** that's allowed to convert video, and fast enough to do it live.
-- **An Ubuntu computer** on the same network as the TiVo, version 22.04 or newer. It needs TCP port 80 free, which a web server may already be using.
+- **A Linux computer** on the same network as the TiVo, such as a Raspberry Pi. It can run Ubuntu 22.04 or newer, Debian 13 (trixie), or a Raspberry Pi OS based on trixie. It needs TCP port 80 free, which a web server may already be using.
 
 ## Set it up
 
@@ -54,7 +54,7 @@ chmod 600 jellyfin.ini
 sudo bash install.sh
 ```
 
-This sets up a service called `jellyfin-tivo`, which starts with the computer. It runs on the Python 3 that comes with Ubuntu. Your settings are copied to `/etc/jellyfin-tivo/jellyfin.ini`, and that's the copy the service uses from then on.
+This sets up a service called `jellyfin-tivo`, which starts with the computer. It runs on the Python 3 that comes with the system. Your settings are copied to `/etc/jellyfin-tivo/jellyfin.ini`, and that's the copy the service uses from then on.
 
 **5. Open Jellyfin on the TiVo.** It should appear with the other apps. If it doesn't, choose "Add an App" and enter the computer's IP address.
 
@@ -142,7 +142,7 @@ Skips add up while you keep pressing, then jump after a short pause. PLAY or SEL
 
 ## Credits and licences
 
-This is based on [jellyfin-tivo-shim](https://github.com/repkam09/jellyfin-tivo-shim) by Mark Repka, which runs in Docker on Python 2.7. This version installs directly on Ubuntu instead, and runs on Python 3.
+This is based on [jellyfin-tivo-shim](https://github.com/repkam09/jellyfin-tivo-shim) by Mark Repka, which runs in Docker on Python 2.7. This version installs directly on Ubuntu, Debian or Raspberry Pi OS instead, and runs on Python 3.
 
 Both are built on [HME for Python](https://github.com/wmcbrine/hmeforpython) by William McBrine.
 

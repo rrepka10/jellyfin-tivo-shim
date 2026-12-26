@@ -46,7 +46,23 @@ chmod 600 jellyfin.ini
 | `user` | Whose watch history to use |
 | `libraries` | The movie and TV libraries to show, separated by commas |
 
-**3. Open the firewall**, if the computer has one. The TiVo needs to reach TCP port 80 and UDP port 5353.
+**3. Open the firewall**, if the computer has one. These ports must accept connections from your home network:
+
+| Port | What it's for |
+|---|---|
+| TCP 80 | The TiVo gets the menus and video here |
+| UDP 5353 | The TiVo finds the app here (mDNS) |
+
+With `ufw`, that's:
+
+```bash
+sudo ufw allow 80/tcp
+sudo ufw allow 5353/udp
+```
+
+The computer must also be able to reach Jellyfin, on the port in your `url` setting. Jellyfin's own ports are TCP 8096, or 8920 for HTTPS. An address with no port uses 80 for `http` and 443 for `https`. If Jellyfin runs on another computer, its firewall must allow this.
+
+Don't forward ports 80 or 5353 to this computer from the internet, because the app has no sign-in.
 
 **4. Install it.**
 
